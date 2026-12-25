@@ -1,0 +1,531 @@
+# 智能沙盘小车 - 完整开发需求文档
+
+## 文档版本
+- **版本**: v1.0
+- **日期**: 2026-08-20
+- **目标**: 作为Agent开发任务输入，涵盖全部硬件配置、软件架构、功能模块、实现方案和预定义参数
+
+
+## 一、项目概述
+
+### 1.1 项目目标
+基于ESP32-S3开发智能沙盘小车，实现：
+- 全自动沙盘漫游（巡线行驶）
+- 固定路线循环演示
+- 舵机叉车取货/放货动作
+- 平滑加减速（S型曲线，无急动）
+- 精准脉冲定位（固定脉冲表+自动校准）
+
+### 1.2 沙盘布局
+- 白底黑线环线，线宽10mm，轨道左右两侧有黑线边界
+- 环线周长约1.2米
+- **T字路口**：从环线向内伸出，停泊区位于环线内部（起点/终点），T字路口伸出的终点，有一条横线，也是T路口，当归位的时候是正向进入，出发前需要先转身180度
+- **十字路口**：环线中央位置，货物区（取货/放货点），到达十字路口后，沿路口右转进入货物区，末端有横线的T字路口，到位即终止。由于执行器（叉车）在车辆尾部，所以需要转180度之后继续前进一定步骤，叉起货物，这个值需要预定义
+-所有线路都是直线和圆弧，没有直角转弯
+- 出发方向：停泊区→右转进入环线（顺向行驶）
+
+### 1.3车辆结构
+- 2轮差动小车，步进电机驱动
+- 42步进电机，1.8度步进角，16细分
+- 舵机叉臂：位于车尾，2个状态，已预定义
+-光电传感器：位于车头，5光电，开关式，非模拟量，低电平触发，中间一个，左2右2，间距22mm
+- 电源：锂电池，有电压检测模块，预定义低压保护，低于禁止进行任何动作，包括电机使能，预定义满电电压，0电电压，这个区间内线性映射电池电量，电压正比于电量，5格
+
+## 二、硬件配置
+
+### 2.1 主控芯片
+- **型号**: ESP32-S3-N16R8（16MB Flash + 8MB Octal PSRAM）
+- **开发框架**: ESP-IDF v5.x
+- **开发语言**: C语言
+
+### 2.2 步进电机系统
+| 参数 | 规格 |
+|------|------|
+| 电机类型 | 两相四线步进电机 |
+| 步进角 | 1.8° |
+| 驱动细分 | 16细分（每圈3200脉冲） |
+| 轮径 | 67mm（周长≈210.5mm） |
+| 驱动芯片 | TMC2225 |
+| 驱动模式 | STEP/DIR（非UART模式） |
+| 使能方式 | **EN引脚低电平使能** |两个电机并联en
+| 电机数量 | 2个（左右独立驱动） |
+
+### 2.3 巡线传感器
+| 参数 | 规格 |
+|------|------|
+| 类型 | 光电反射式数字输入，黑线低电平触发 |
+| 数量 | 5路，一字排布 |
+| 总宽度 | 约88mm（最外侧发射器间距） |
+| 相邻间距 | 22mm |
+| 线宽匹配 | 10mm线宽，正常巡线时中间1-2路在线上 |
+
+### 2.4 舵机系统
+| 参数 | 规格 |
+|------|------|
+| 类型 | 180°舵机 |
+| 控制方式 | PWM（50Hz，周期20ms） |
+| 取货角度 | 0° |
+| 运货角度 | 180° |
+
+### 2.5 显示与交互
+| 设备 | 规格 |
+|------|------|
+| OLED屏幕 | 1.3寸，SH1106驱动，I2C接口，默认地址0x3C |
+| 按键 | 4个，高电平触发（需软件消抖） |
+| WiFi | AP模式，SSID: "smartcar"，密码: "12345678"（开源占位默认值，实机请修改） |
+| 串口 | UART0（GPIO43/44），用于调试日志 |
+
+### 2.6 引脚分配表（N16R8安全版）
+
+> **重要约束**: N16R8带Octal PSRAM，**GPIO35、36、37被PSRAM占用，不可使用**。GPIO0为启动模式选择引脚（低电平进入下载模式），也应避免作为普通IO使用。
+
+| 功能 | GPIO | 说明 |
+|------|------|------|
+| **左电机 STEP** | GPIO1 | 脉冲信号 |
+| **左电机 DIR** | GPIO2 | 方向信号 |
+| **左电机 EN** | GPIO3 | 低电平使能 |
+| **右电机 STEP** | GPIO4 | 脉冲信号 |
+| **右电机 DIR** | GPIO5 | 方向信号 |
+| **右电机 EN** | GPIO3 | 低电平使能 ，共用使能|
+| **光电 CH1** | GPIO8 | 最左侧 |
+| **光电 CH2** | GPIO9 | |
+| **光电 CH3** | GPIO10 | 中间（偏内侧（右侧）巡线） |
+| **光电 CH4** | GPIO11 | |
+| **光电 CH5** | GPIO12 | 最右侧 |
+| **舵机 PWM** | GPIO13 | 50Hz信号，普通的9G舵机 |
+| **OLED SDA** | GPIO14 | I2C数据 |
+| **OLED SCL** | GPIO15 | I2C时钟 |
+| **KEY1** | GPIO16 | 启动/暂停 |
+| **KEY2** | GPIO17 | 停止/复位 |
+| **KEY3** | GPIO18 | 校准模式 |
+| **KEY4** | GPIO21 | 紧急停止 |
+| **UART0 TX** | GPIO43 | 串口调试输出 |
+| **UART0 RX** | GPIO44 | 串口调试输入 |
+
+> **注意**: GPIO16-21在ESP32-S3上通常可用，但具体开发板可能有板载外设占用，需根据实际板型确认。GPIO43/44为硬件UART引脚，保留给调试串口使用。
+
+
+## 三、运动控制模块
+
+### 3.1 步进电机驱动方案
+
+**推荐方案**: 使用ESP-IDF官方RMT步进电机例程
+
+ESP-IDF的RMT（Remote Control）外设支持生成精确的脉冲序列，官方examples/peripherals/rmt/stepper_motor提供了完整的S型加减速实现，包含：
+- **加速段**（Acceleration Phase）
+- **匀速段**（Uniform Phase）
+- **减速段**（Deceleration Phase）
+
+该方案利用RMT的硬件编码器能力，可生成平滑的步进电机驱动波形，支持STEP/DIR接口控制器。
+
+**备选方案**: DendoStepper库
+- 基于通用定时器，支持最多4个步进电机
+- 支持线性加减速
+- 提供enable/disable、位置控制等API
+
+### 3.2 速度参数（预定义宏）
+
+```c
+// 速度参数（单位：Hz = 脉冲/秒）
+#define MOTOR_STEPS_PER_REV      3200    // 16细分，1.8°步进角
+#define MOTOR_CRUISE_SPEED       3200    // 巡航速度（≈1 r/s）
+#define MOTOR_ACCEL_RATE         400     // 加速度斜率（Hz/s）
+#define MOTOR_CALIB_SPEED        800     // 校准模式速度
+#define MOTOR_PARK_SPEED         300     // 定位/对位速度
+#define MOTOR_MIN_SPEED          100     // 起始速度
+```
+
+### 3.3 位置控制
+- 使用32位计数器累计脉冲数（int32_t）
+- 支持绝对位置移动和相对位置移动
+- 固定脉冲表存储关键点位置
+
+
+## 四、巡线与路口识别
+
+### 4.1 巡线方案
+
+**推荐方案**: 使用开源LineFollowerPID库
+
+该库专为光电传感器阵列+差速小车设计，提供：
+- **偏差计算**: 加权重心法，输出归一化偏差（-100 ~ +100）
+- **PID控制**: Kp/Ki/Kd三参数调节
+- **输出映射**: 偏差→左右轮速度差
+
+**核心实现逻辑**:
+```
+传感器阵列 → ADC采集 → 加权重心法计算偏差 → PID运算 → PWM输出
+```
+
+**PID参数经验值**（预定义宏）:
+```c
+#define PID_KP_DEFAULT    1.5f    // 比例系数
+#define PID_KI_DEFAULT    0.0f    // 积分系数（默认关闭，防饱和）
+#define PID_KD_DEFAULT    0.3f    // 微分系数
+```
+
+**控制模式选择**（预定义宏切换）:
+```c
+#define CONTROL_MODE_MAPPING    0   // 查表映射（无PID）
+#define CONTROL_MODE_PD         1   // PD控制（Ki=0）
+#define CONTROL_MODE_PID        2   // 完整PID
+#define CONTROL_MODE            CONTROL_MODE_MAPPING
+```
+
+### 4.2 光电信号处理
+- 数字输入读取（高低电平）
+- 软件防抖滤波
+- 信号极性可配置（黑线=高/低）
+
+### 4.3 路口检测逻辑
+
+| 场景 | 光电组合 | 判断 |
+|------|---------|------|
+| 正常巡线 | CH3黑（可能CH2/CH4部分黑） | 继续行驶 |
+| 右边界 | CH4+CH5黑 | 立即左转修正 |
+| 左边界 | CH1+CH2黑 | 立即右转修正 |
+| **T字路口** | CH4+CH5黑 + CH1-3白 | 停泊区到达 |
+| **十字路口** | 全黑（5路全黑） | 货物区到达 |
+
+**双条件确认机制**: 光电条件 + 脉冲计数范围同时满足才算有效路口，防误判。
+
+### 4.4 走线策略
+- 中间光电（CH3）偏内侧走线
+- 避免压到轨道左右边界线
+
+
+## 五、自动校准模式
+
+### 5.1 功能说明
+第一圈以慢速（默认800Hz，可以预定义）巡线行驶，自动记录关键位置脉冲数：
+- 十字路口位置（全黑检测）
+- T字路口位置（右侧两路黑检测）
+- 整圈总脉冲数
+
+### 5.2 校准流程
+```
+启动校准模式 → 慢速巡线 → 检测到十字路口 → 记录脉冲 → 继续行驶
+→ 检测到T字路口 → 记录脉冲 → 继续行驶 → 回到起点 → 保存到NVS
+```
+
+### 5.3 数据存储
+校准数据存入NVS（非易失性存储），掉电不丢失。
+
+
+## 六、动作流程状态机
+
+```
+STATE_INIT          → 上电初始化，传感器校准，舵机归位
+STATE_IDLE          → 待命，等待启动指令
+STATE_START         → T字路口出发，右转进入环线
+STATE_DRIVING       → 巡线行驶（查表/校准数据）
+STATE_APPROACH_CROSS → 接近十字路口，减速
+STATE_CROSS_ALIGN   → 十字路口停车定位（慢速微调）传感器远提前于车头，可以缓慢减速到光电触发后跑完预定脉冲数（轮子压十字路口）右转90度，前进巡线至横线处，原地顺时针转180度，到达取货预定位置
+STATE_PICKUP        → 舵机下降取货（0°）→后退预定义数值→ 抬升（180°）（具体角度可以预定义）
+STATE_LEAVE_CROSS   → 直接起步，继续巡线，到十字路口右转出线
+STATE_APPROACH_T    → 接近T字路口，减速
+STATE_T_ALIGN       → T字路口停车定位，传感器远提前于车头，可以缓慢减速到光电触发后跑完预定脉冲数（轮子压十字路口）右转90度，前进巡线至横线处，原地顺时针转180度，到达卸货货预定位置
+STATE_DROPOFF       → 舵机下降放货（0°）前进一定距离→ 抬升（180°）（具体角度可以预定义，但只有2个状态，下和上）
+等待一段时间，因为已经OK了
+为了循环，这里应该再把货放回去，舵机下降，后退一样的距离，抬升，前进到路口继续
+STATE_LEAVE_T       → T字路口起步，下一圈
+STATE_ERROR         → 异常处理
+STATE_DEMO_LOOP     → 重复循环演示
+```
+
+### 动作时序
+1. 停车 → 舵机下降（尽量慢一些，最好有S加减速曲线） → 延时（等待机械到位）→ 叉取动作（卸货是前进，取货是后退）→ 舵机抬升 → 起步
+2. 十字路口执行取货，T字路口执行放货
+
+
+## 七、控制与交互
+
+### 7.1 Web UI
+
+**功能清单**:
+| 功能 | 实现方式 |
+|------|---------|
+| 电池电量显示 | HTTP GET /status（轮询，500ms） |
+| 启动/停止/复位 | HTTP POST /cmd |
+| 校准模式启动 | HTTP POST /cmd |
+| 状态实时显示 | HTTP GET /status（轮询，500ms） |
+| 光电值显示 | 同上 |
+| 参数调节 | HTTP POST /param（滑块调参） |
+| 参数保存 | HTTP POST /save（存NVS） |
+| 日志显示 | HTTP GET /log |
+
+**WiFi信息**:
+- SSID: "smartcar"
+- 密码: "12345678"
+
+> **参考项目**: ESP32-Car的Web界面实现，包含WiFi AP模式、HTTP服务器、状态显示和控制接口。
+
+### 7.2 OLED显示
+
+**四行布局**:
+```
+┌──────────────────────┐
+│ 状态: ▶ 运行中       │~-|-|电量4格右上角
+│ 速度: 3200 Hz        │~
+│ 位置: 15230 脉冲     │~
+│ 圈数: 3  动作: 巡线   │~
+└──────────────────────┘
+```
+为了便于判断按钮状态，4个波浪号在屏幕右侧，按压就显示，松开就不显示
+**SH1106 I2C配置**:
+- 默认地址: 0x3C
+- 分辨率: 128×64
+- I2C引脚: SDA=GPIO14, SCL=GPIO15
+
+### 7.3 按键功能（方案1：简单直给）
+
+| 按键 | 功能 |
+|------|------|
+| KEY1 | 启动/暂停（切换） |
+| KEY2 | 停止/复位 |
+| KEY3 | 启动校准模式 |
+| KEY4 | 紧急停止（立即刹车） |
+
+**消抖参数**:
+```c
+#define KEY_DEBOUNCE_MS      50
+#define KEY_LONG_PRESS_MS    2000   // 长按判定（备用）
+```
+
+
+## 八、预定义宏完整清单
+
+### 8.1 硬件引脚
+```c
+// ===== 步进电机 =====
+#define PIN_STEP_LEFT       GPIO_NUM_1
+#define PIN_DIR_LEFT        GPIO_NUM_2
+#define PIN_EN_LEFT         GPIO_NUM_3
+#define PIN_STEP_RIGHT      GPIO_NUM_4
+#define PIN_DIR_RIGHT       GPIO_NUM_5
+#define PIN_EN_RIGHT        GPIO_NUM_6
+
+// ===== 光电传感器 =====
+#define PIN_SENSOR_CH1      GPIO_NUM_8
+#define PIN_SENSOR_CH2      GPIO_NUM_9
+#define PIN_SENSOR_CH3      GPIO_NUM_10
+#define PIN_SENSOR_CH4      GPIO_NUM_11
+#define PIN_SENSOR_CH5      GPIO_NUM_12
+
+// ===== 舵机 =====
+#define PIN_SERVO           GPIO_NUM_13
+
+// ===== OLED =====
+#define PIN_OLED_SDA        GPIO_NUM_14
+#define PIN_OLED_SCL        GPIO_NUM_15
+
+// ===== 按键 =====
+#define PIN_KEY1            GPIO_NUM_16
+#define PIN_KEY2            GPIO_NUM_17
+#define PIN_KEY3            GPIO_NUM_18
+#define PIN_KEY4            GPIO_NUM_21
+
+// ===== 串口调试 =====
+#define PIN_UART_TX         GPIO_NUM_43
+#define PIN_UART_RX         GPIO_NUM_44
+```
+
+### 8.2 电机参数
+```c
+#define MOTOR_STEPS_PER_REV      3200
+#define MOTOR_CRUISE_SPEED       3200    // Hz
+#define MOTOR_ACCEL_RATE         400     // Hz/s
+#define MOTOR_CALIB_SPEED        800     // Hz
+#define MOTOR_PARK_SPEED         300     // Hz
+#define MOTOR_MIN_SPEED          100     // Hz
+```
+
+### 8.3 环线参数（自动校准后自动覆盖，这个是烧录第一次的默认值）
+```c
+#define LAP_PULSES_DEFAULT   30000   // 整圈脉冲数
+#define CROSS_PULSES_DEFAULT 15000   // 十字路口位置
+#define T_PULSES_DEFAULT     30000   // T字路口位置
+```
+
+### 8.4 舵机参数
+```c
+#define SERVO_PICKUP_ANGLE   0  //抬起
+#define SERVO_PUTDOWN_ANGLE  180 //放下
+#define SERVO_PWM_FREQ       50      // Hz
+如果你足够熟悉9G舵机，下面2行请直接填充正确值
+define SERVO_PWM_MIN        2.5f    // 0°对应高电平ms
+#define SERVO_PWM_MAX        12.5f   // 180°对应高电平ms
+
+```
+###8.45电压检测模块
+```c
+#define PIN_ADC_VOLTAGE    6    // ADC1_CH5，5倍分压
+#define ADC_VOLTAGE_DIVIDER 5.0         // 分压比
+#define LOW_VOLTAGE_PROTECT 0         // 低压保护
+#define FULL_VOLTAGE_PROTECT 12.6      // 满电电压
+#define ZERO_VOLTAGE_PROTECT 7.4        // 零电电压
+
+### 8.5 控制模式
+```c
+如果有成熟pid库，请直接默认设置为pid模式，其他模式是最右侧光电触发一个前进一个后退转向，偏内侧触发单轮转向，中间触发直行，不触发也直行，但没这么块
+#define CONTROL_MODE_MAPPING    0   // 查表映射：偏差→转向量直接映射，无PID，最稳定
+#define CONTROL_MODE_PD         1   // PD控制：比例+微分，响应快无积分饱和，推荐首选
+#define CONTROL_MODE_PID        2   // 完整PID：需调参，追求极致精度时使用
+#define CONTROL_MODE            CONTROL_MODE_MAPPING   // ← 切换模式改此行
+
+### 8.6 PID参数
+```c，如果有成熟方案最好给我填上经验值
+#define PID_KP_DEFAULT       1.5f
+#define PID_KI_DEFAULT       0.0f    // 默认关闭积分
+#define PID_KD_DEFAULT       0.3f
+```
+
+### 8.7 WiFi
+```c
+#define WIFI_SSID            "smartcar"
+#define WIFI_PASS            "12345678"
+```
+
+### 8.8 按键消抖
+```c
+#define KEY_DEBOUNCE_MS      50
+#define KEY_LONG_PRESS_MS    2000
+```
+
+### 8.9 OLED
+```c
+#define OLED_I2C_ADDR        0x3C
+#define OLED_WIDTH           128
+#define OLED_HEIGHT          64
+```
+// ==================== 机械参数 ====================
+#define WHEEL_DIAMETER_MM       65.0  // 车轮直径（mm）
+#define WHEEL_BASE_MM           150.0  // 左右轮中心间距（mm）【已经是实测值】
+#define SENSOR_TO_AXLE_MM       100.0  // 光电传感器到后轮轴的距离（mm）【已经是实测】
+
+// ==================== 步进电机参数 ====================
+#define MOTOR_STEP_ANGLE        1.8    // 步进角（度）
+#define MOTOR_MICROSTEP         16      // 细分倍数
+足够自动算一圈脉冲了
+
+## 九、开发环境配置
+
+### 9.1 工具链
+- **ESP-IDF版本**: v5.0 或更高版本
+- **编译器**: xtensa-esp32s3-elf-gcc
+- **构建系统**: CMake
+- **编程语言**: C语言
+
+### 9.2 关键配置（menuconfig）
+针对N16R8的Octal PSRAM配置:
+```
+ESP32S3-Specific → Support for external, SPI-connected RAM → Enable
+SPI RAM config → Mode of SPI RAM chip → OCTAL Mode PSRAM
+```
+
+### 9.3 依赖库
+| 库 | 用途 | 来源 |
+|---|------|------|
+| RMT Stepper Motor | 步进电机S型加减速 | ESP-IDF官方示例 |
+| LineFollowerPID | 光电巡线PID控制 | GitHub开源 |
+| SH1106驱动 | OLED显示 | Adafruit_SH1106 / u8g2 |
+| ESP HTTP Server | Web UI | ESP-IDF组件 |
+
+### 9.4 项目结构
+```
+project/
+├── main/
+│   ├── main.c                 // 主入口
+│   ├── motor.c/h              // 步进电机驱动
+│   ├── line_follower.c/h      // 巡线+PID控制
+│   ├── intersection.c/h       // 路口检测
+│   ├── calibration.c/h        // 校准模式
+│   ├── servo.c/h              // 舵机控制
+│   ├── oled.c/h               // OLED显示
+│   ├── web_server.c/h         // Web UI
+│   ├──按键.c/h               // 按键处理
+│   ├── state_machine.c/h      // 状态机
+│   └── config.h               // 预定义宏（可修改）
+├── components/
+│   ├── rmt_stepper/           // RMT步进驱动（参考官方例程）
+│   └── line_follower_pid/     // PID巡线库
+├── CMakeLists.txt
+└── sdkconfig                  // ESP-IDF配置
+```
+
+
+## 十、开发任务清单
+
+### Phase 1: 基础驱动（可并行）
+- [ ] GPIO初始化（步进、光电、舵机、按键）
+- [ ] 步进电机驱动（RMT脉冲生成 + EN控制）
+- [ ] 光电传感器读取 + 滤波
+- [ ] 舵机PWM控制
+
+### Phase 2: 巡线+路口
+- [ ] 5路光电偏差计算（加权重心法）
+- [ ] PID控制器（或查表映射）
+- [ ] 路口检测（T字/十字/边界）
+- [ ] 走线策略（中间偏内侧）
+
+### Phase 3: 运动控制
+- [ ] S型加减速实现（基于RMT例程）
+- [ ] 固定脉冲表执行
+- [ ] 位置计数 + 绝对/相对移动
+
+### Phase 4: 自动校准
+- [ ] 校准模式（慢速巡线记录关键脉冲）
+- [ ] NVS存储校准数据
+- [ ] 正常模式读取校准数据
+
+### Phase 5: 控制与交互
+- [ ] WiFi AP + HTTP服务器
+- [ ] Web UI（启动/停止/校准/状态/调参）
+- [ ] OLED显示
+- [ ] 按键消抖 + 功能
+
+### Phase 6: 集成与测试
+- [ ] 状态机全流程
+- [ ] 循环演示
+- [ ] 日志输出（串口）
+
+
+## 十一、技术参考
+
+### 11.1 引脚约束（N16R8关键）
+| 引脚 | 限制 | 原因 |
+|------|------|------|
+| GPIO0 | 避免使用 | 启动模式选择（低电平=下载模式） |
+| GPIO35-37 | **禁止使用** | Octal PSRAM占用 |
+| GPIO45-46 | 避免使用 | USB功能引脚 |
+| GPIO43-44 | 保留 | UART0串口调试 |
+
+### 11.2 核心算法参考
+- **S型加减速**: ESP-IDF RMT Stepper Motor示例
+- **PID循迹**: LineFollowerPID库的加权重心法偏差计算
+- **Stepper控制**: DendoStepper库的定时器脉冲生成
+- **Web UI**: ESP32-Car项目的HTTP服务器设计
+
+### 11.3 速度计算参考
+- 轮径67mm → 周长210.5mm
+- 3200脉冲/圈 → 3200Hz ≈ 1r/s ≈ 0.21m/s
+- 1.2m环线 → 约5.7秒/圈（巡航速度下）
+
+
+## 十二、注意事项
+
+1. **EN引脚**: TMC2225的EN需**下拉**才使能，代码中GPIO输出低电平有效
+2. **PSRAM引脚**: N16R8的GPIO35-37被PSRAM占用，**任何外设都不能使用**
+3. **GPIO0**: 启动时如果被拉低会进入下载模式，务必注意
+4. **供电**: 根据开发板供电能力合理分配外设功耗
+5. **光电极性**: 配置为可切换宏，方便调试时调整
+6. **参数存储**: 使用NVS存储校准数据，掉电不丢失
+
+十三
+验收标准
+第一阶段：功能全实现，编译无报错（先完成）
+第二阶段：烧录成功
+第三阶段：实机测试通过
+---
+
+**文档结束**

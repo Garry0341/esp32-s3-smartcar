@@ -1,0 +1,18 @@
+# ESP-IDF build & local artifacts
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+logs/
+.workbuddy/
+.ninja_deps
+.ninja_deps.old
+.ninja_log
+.ninja_log.old
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

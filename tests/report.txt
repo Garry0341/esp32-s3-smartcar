@@ -1,0 +1,33 @@
+============================================================
+SmartCarcode 核心算法 host 模拟测试报告
+时间: 2026-08-20 18:57:56
+Python: C:\Users\小李同学\.workbuddy\binaries\python\versions\3.13.12\python.exe
+============================================================
+汇总: PASS 26 / FAIL 0 / 总计 26
+------------------------------------------------------------
+PASS  [calc_error] states=[False, False, True, False, False]  期望 0 实得 0
+PASS  [calc_error] states=[False, False, False, True, False]  期望 50 实得 50
+PASS  [calc_error] states=[False, False, False, False, True]  期望 100 实得 100
+PASS  [calc_error] states=[False, True, False, False, False]  期望 -50 实得 -50
+PASS  [calc_error] states=[True, False, False, False, False]  期望 -100 实得 -100
+PASS  [calc_error] states=[True, True, True, True, True]  期望 0 实得 0
+PASS  [calc_error] states=[False, True, False, True, False]  期望 0 实得 0
+PASS  [calc_error] states=[False, False, False, False, False]  期望 0 实得 0
+PASS  [pid] 默认参数来自 config.h  kp=1.5 ki=0.0 kd=0.3
+PASS  [pid] 恒定误差 e=10.0 稳态输出=kp*e  期望 15.0 实得 15.0
+PASS  [pid] 阶跃 e=0->10.0 微分项=kd*e  微分贡献期望 3.0 实得 3.0
+PASS  [pid] dt=0.5s 微分响应翻倍  期望 6.0 实得 6.0
+PASS  [pid] ki=2.0 积分项贡献=ki*err  期望 30.0 实得 30.0
+PASS  [intersection] states=[True, True, True, True, True]  期望 CROSS 实得 CROSS
+PASS  [intersection] states=[False, False, False, True, True]  期望 T 实得 T
+PASS  [intersection] states=[False, False, True, True, True]  期望 BOUND_RIGHT 实得 BOUND_RIGHT
+PASS  [intersection] states=[True, True, False, False, False]  期望 BOUND_LEFT 实得 BOUND_LEFT
+PASS  [intersection] states=[False, False, False, False, False]  期望 NONE 实得 NONE
+PASS  [intersection] states=[False, True, True, True, True]  期望 BOUND_RIGHT 实得 BOUND_RIGHT
+PASS  [intersection] 判定顺序: 全黑优先于 BOUND 分支  实得 CROSS
+PASS  [state_machine] 每圈序列定义正确  实得 ['START', 'DRIVING', 'PICKUP', 'DRIVING', 'DROPOFF', 'DRIVING', 'RETURN_GOODS', 'DRIVING', 'BACK_TO_HOME', 'LOOP_WAIT']
+PASS  [state_machine] 跑 3 圈每圈序列含 PICKUP→DROPOFF→RETURN_GOODS→BACK_TO_HOME→LOOP_WAIT  圈序列=[['START', 'DRIVING', 'PICKUP', 'DRIVING', 'DROPOFF', 'DRIVING', 'RETURN_GOODS', 'DRIVING', 'BACK_TO_HOME', 'LOOP_WAIT'], ['START', 'DRIVING', 'PICKUP', 'DRIVING', 'DROPOFF', 'DRIVING', 'RETURN_GOODS', 'DRIVING', 'BACK_TO_HOME', 'LOOP_WAIT'], ['START', 'DRIVING', 'PICKUP', 'DRIVING', 'DROPOFF', 'DRIVING', 'RETURN_GOODS', 'DRIVING', 'BACK_TO_HOME', 'LOOP_WAIT']]
+PASS  [state_machine] lap 从 1 递增到 3  实得 lap=3
+PASS  [state_machine] LOOP_WAIT 后回到 START  实得 state=START
+PASS  [state_machine] 死循环可继续推进到 DRIVING  实得 DRIVING
+PASS  [state_machine] 继续跑第 4 圈 lap=4  实得 lap=4
