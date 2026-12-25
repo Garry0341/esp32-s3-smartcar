@@ -1,6 +1,45 @@
 # SmartCarcode — ESP32-S3 智能沙盘小车
 
-基于 ESP32-S3-N16R8 的自动巡线 + 舵机取放货演示小车。C 语言 / ESP-IDF v5.x。
+> **30 秒大白话导读**：这是一台基于 **ESP32-S3-N16R8** 的自动巡线叉车小车。车头 5 颗光电传感器盯紧地面黑线，两个 42 步进电机靠平滑加减速稳稳走直线/过弯，车尾装了一个 180° 舵机当小叉臂——**它会自己从停泊区出发 → 去十字路口取货 → 送到 T 字路口卸下等 2 秒再叉回 → 送回货架归位 → 回到停泊区掉头准备下一圈**。车上自带 OLED 小屏、4 个物理按键，还开了个手机能连的 WiFi 网页后台调 PID 和位移参数（改完存 NVS，不用重新烧程序）。
+
+### 模块运转图
+
+```text
+  地面黑线 / 路口横线
+         │
+         ▼
+  5 路光电传感器 (GPIO8~12) ──► 加权重心 + PID 纠偏 (line_follower.c)
+                                       │
+  4 物理按键 (GPIO16~21) ─────► 主状态机 (state_machine.c) ◄─── 路口判定 + 脉冲窗口 (intersection.c)
+  (启动/停止/校准/急停)                │                              ▲
+                                       ├──► RMT 步进电机 (motor.c)     │ 自动校准/存取
+                                       │    左/右 42 步进 + 16 细分     ▼
+                                       ├──► 尾舵机叉臂 (servo.c)    NVS 参数记忆 (nvs_config.c)
+                                       ├──► OLED 屏幕 (oled.c)         ▲
+                                       └──► WiFi AP 网页 (web_server.c) ┘  (手机/电脑实时调参)
+```
+
+### 给未来 AI 的接手卡片
+
+- **核心入口文件**：
+  - 总参数与引脚表：`main/config.h`（所有硬件引脚、轮径 67mm、细分 16、PID、默认 WiFi 占位密码都在这里）
+  - 主流程与状态机：`main/main.c`、`main/state_machine.c`
+  - 运动与执行：`main/motor.c`（RMT 平滑加减速 + 急停锁存）、`main/servo.c`
+  - 感知与算法：`main/sensor.c`、`main/line_follower.c`、`main/intersection.c`、`main/calibration.c`
+  - 交互与配置：`main/web_server.c`、`main/nvs_config.c`、`main/oled.c`、`main/key.c`、`main/adc.c`
+- **本机工具链**：`C:\Espressif`（ESP-IDF v5.3，目标芯片 `esp32s3`）。双击/命令行入口：`build.bat`、`build_all.py`、`flash.bat`、`listen.bat`。
+- **修改后怎么验证**：
+  - 算法逻辑先在 PC 端跑 `python tests/run_tests.py`（host 模拟验证，不碰硬件）。
+  - 固件编译：`build.bat` 或 `idf.py build`（确保零报错）；烧录前先核对 `flash.bat` 的 `PORT=COMx`。
+  - 实机验证前确认 `main/config.h` 里的 `TEST_MODE` 已改回 `0`。
+- **绝对不能踩的坑**：
+  1. **GPIO35/36/37 被 N16R8 的 Octal PSRAM 占用，绝对不能接外设**；GPIO0 为下载启动脚也不要当普通 IO。
+  2. **两电机 EN 并联共用 GPIO3**（低电平使能），GPIO6 留给电压 ADC 分压采样。
+  3. **急停锁存不能绕过**：`motor_emergency_stop()` 置位后，所有位置/持续运动必须被拒绝，只有 `motor_resume()` 才能解除。
+  4. **`main/config.h` 中的 `PID_KD_DEFAULT` 当前为 `0.0f`**（实机 10ms 周期下 kd 易微分爆炸），调参别盲目加大 kd。
+  5. **不要把默认 WiFi 密码当作生产密码**：开源前已脱敏为 `12345678`。
+
+---
 
 ## 一、需求确认摘要（2026-08-20 与用户逐项确认，23 项无遗留）
 
@@ -155,3 +194,13 @@ v3 结论：历史 13 项问题全部正确修复、无新硬性缺陷。剩余 
 | 🟢 12 | 舵机定时器回调 portMAX_DELAY 等锁（脆弱） | 改无阻塞 take，拿不到跳过本 tick |
 
 > 审查确认的「没问题」项：wait_done 计数方案、RMT ISR 续发、PSRAM 分配、nvs magic 校验、传感器滤波、PID 钳制、取模安全。
+
+---
+
+## 八、版本、附件与脱敏说明
+
+- **当前 Git Tag**：`v1.0.0`
+- **补充文档与 3D 打印结构件清单**：
+  - `docs/需求文档.txt`：完整开发需求文档（含沙盘布局、硬件选型、引脚约束与初始参数）
+  - `hardware/零部件22.stl`、`hardware/零部件23.stl`、`hardware/零部件24.stl`：小车配套 3D 打印结构件 STL 文件
+- **脱敏说明**：`main/config.h` 与 `docs/需求文档.txt` 中的 WiFi AP 热点（SSID：`smartcar`）默认密码已统一脱敏为占位值 `12345678`，实机烧录前请自行修改为你的密码。
